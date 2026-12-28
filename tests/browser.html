@@ -28,14 +28,14 @@ function make(scenario) {
    {entity:'sensor.appliance',id:'appliance',name:'Appliance',unit:'kWh'},
    {type:'derived',id:'remaining',name:'Untracked',formula:'total - appliance',unit:'kWh',yoy:'percent'},
   ]});
-  card.hass={locale:{language:'en',number_format:'none'},callWS:async()=>({
+  card.hass={config:{time_zone:'UTC'},locale:{language:'en',number_format:'none'},callWS:async()=>({
    'sensor.total':[...points(100),{start:new Date(2026,1,15).getTime(),change:120},{start:new Date(2026,3,15).getTime(),change:0}],
    'sensor.appliance':[{start:new Date(2026,1,15).getTime(),change:20}],
   })};
   return card;
  }
  card.setConfig({...config, ...(scenario==='labels' ? {labels:{total:'<Total> & "sum"',month:'Month <test>',export:'Export "CSV"',months:Array(12).fill('<Month>')}} : {})});
- card.hass={locale:{language:'de',number_format:scenario==='labels'?'none':scenario},callWS:async()=>data};
+ card.hass={config:{time_zone:'UTC'},locale:{language:'de',number_format:scenario==='labels'?'none':scenario},callWS:async()=>data};
  return card;
 }
 const check=(condition,message)=>{if(!condition)throw Error(message);return 'PASS '+message;};
@@ -43,7 +43,7 @@ async function run(){
  const results=[];
  for(const [format,expected] of [['none','1234.50'],['quote_decimal','1’234.50'],['decimal_comma','1.234,50'],['labels','1234.50']]) {
   const card=make(format);document.querySelector('#card').replaceChildren(card);
-  await new Promise(resolve=>requestAnimationFrame(resolve));
+  for(let i=0;i<100&&card._loading;i++)await new Promise(resolve=>setTimeout(resolve,0));
   const root=card.shadowRoot;
   results.push(check(root.querySelector('tbody td:nth-child(2)').textContent.replace(/[’']/g, "'").startsWith(expected.replace(/[’']/g, "'")),format+' monthly number'));
   results.push(check(root.querySelectorAll('thead th').length===2,format+' hidden columns'));
@@ -57,7 +57,7 @@ async function run(){
  }
  for(const scenario of ['missing-zero','missing-strict']){
   const card=make(scenario);document.querySelector('#card').replaceChildren(card);
-  await new Promise(resolve=>requestAnimationFrame(resolve));
+  for(let i=0;i<100&&card._loading;i++)await new Promise(resolve=>setTimeout(resolve,0));
   const root=card.shadowRoot;
   const january=root.querySelector('tbody tr:nth-child(1) td:nth-child(4)').textContent;
   results.push(check(scenario==='missing-zero'?january.startsWith('100.0')&&january.includes('0.0%'):january==='—',scenario+' missing input and previous year'));

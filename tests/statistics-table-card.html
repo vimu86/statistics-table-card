@@ -1,0 +1,646 @@
+<!doctype html>
+<html><body>
+<pre id="result">RUNNING</pre>
+<script src="../statistics-table-card.js"></script>
+<script>
+(async () => {
+  const results = [];
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+    results.push(message);
+  }
+  const ms = value => Date.parse(value);
+  const point = (start, end, state, change) => ({ start: ms(start), end: ms(end), state, change });
+  const monthly = [
+    point('2022-12-31T23:00:00Z', '2023-01-31T23:00:00Z', 50, 5),
+    point('2023-11-30T23:00:00Z', '2023-12-31T23:00:00Z', 100, 10),
+    point('2023-12-31T23:00:00Z', '2024-01-31T23:00:00Z', 130, 30),
+    point('2024-01-31T23:00:00Z', '2024-02-29T23:00:00Z', null, 29),
+    point('2024-02-29T23:00:00Z', '2024-03-31T22:00:00Z', 212, 62),
+  ];
+  const hourly = [
+    point('2023-12-31T22:00:00Z', '2023-12-31T23:00:00Z', 100),
+    point('2024-01-31T22:00:00Z', '2024-01-31T23:00:00Z', 130),
+    point('2024-02-20T08:00:00Z', '2024-02-20T09:00:00Z', 150),
+  ];
+  const yearly = [
+    point('2022-12-31T23:00:00Z', '2023-12-31T23:00:00Z', 100),
+    point('2023-12-31T23:00:00Z', '2024-12-31T23:00:00Z', 212),
+  ];
+  const calls = [];
+  const hass = {
+    config: { time_zone: 'Europe/Berlin' },
+    language: 'en',
+    locale: { language: 'en', number_format: 'comma_decimal' },
+    states: { 'sensor.test': { state: '300', last_reported: new Date().toISOString() } },
+    callWS: async request => {
+      calls.push(request);
+      const source = request.period === 'hour' ? hourly : request.period === 'year' ? yearly : monthly;
+      const start = ms(request.start_time), end = ms(request.end_time);
+      const data = source.filter(p => p.start >= start && p.start < end);
+      return { 'sensor.test': data };
+    },
+  };
+  const card = document.createElement('statistics-table-card');
+  document.body.appendChild(card);
+  card.setConfig({ year: 2024, hide_empty: true, entities: [
+    { entity: 'sensor.test', id: 'a', name: 'Meter', unit: 'kWh', decimals: 2, mom: 'raw', yoy: 'raw' },
+    { type: 'derived', formula: 'a * 2', name: 'Double', decimals: 2 },
+  ] });
+  card.hass = hass;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && !card._loading, 'initial load succeeds');
+  check(card._monthStart(2024, 2).toISOString() === '2024-02-29T23:00:00.000Z', 'Berlin month boundary');
+  check(card._monthStart(2024, 3).toISOString() === '2024-03-31T22:00:00.000Z', 'DST month boundary');
+  let rows = card._buildRows();
+  check(rows[0].values[0] === 30 && rows[0].previousMonth[0] === 10, 'monthly change and January comparison');
+  check(rows[0].values[1] === 60, 'derived monthly value');
+  check(card.shadowRoot.querySelector('select').value === 'change', 'change is default selector mode');
+  check(card._startYear === 2023, 'earliest statistics determine default start year');
+  const yearOptions = [...card.shadowRoot.querySelector('#year-select').options].map(option => option.value);
+  check(yearOptions[0] === '2023' && yearOptions.includes('2024') && yearOptions.at(-1) === 'all', 'year selector includes range and all');
+
+  const yearSelect = card.shadowRoot.querySelector('#year-select');
+  yearSelect.value = 'all';
+  yearSelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  rows = card._buildRows();
+  check(card._year === 'all' && rows[11].label === 'Dec 2023' && rows[12].label === 'Jan 2024', 'all mode labels and orders months across years');
+  check(rows[12].previousMonth[0] === 10, 'all-mode January compares with previous December');
+  check(rows[12].prev[0] === 5, 'all mode compares year-over-year values');
+  check(card._buildTotals(rows, card._config.entities, 'values')[0] === 136, 'all mode has combined total');
+  check(card.shadowRoot.querySelectorAll('tbody tr')[0].textContent.includes('Jan 2023'), 'all mode renders year in first column');
+  const allDaily = card.shadowRoot.getElementById('display-mode');
+  allDaily.value = 'daily';
+  allDaily.dispatchEvent(new Event('change'));
+  rows = card._buildRows();
+  check(Math.abs(card._buildTotals(rows, card._config.entities, 'values')[0] - 136 / 153) < 1e-10, 'all-mode daily total is weighted across years');
+  const allChange = card.shadowRoot.getElementById('display-mode');
+  allChange.value = 'change';
+  allChange.dispatchEvent(new Event('change'));
+  const backTo2024 = card.shadowRoot.querySelector('#year-select');
+  backTo2024.value = '2024';
+  backTo2024.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+
+  const select = card.shadowRoot.querySelector('select');
+  select.value = 'daily';
+  select.dispatchEvent(new Event('change'));
+  rows = card._buildRows();
+  check(rows[1].values[0] === 1 && rows[2].values[0] === 2, 'daily values use leap-year month lengths');
+  check(rows[1].values[1] === 2, 'derived daily values');
+  const total = card._buildTotals(rows, card._config.entities, 'values');
+  check(Math.abs(total[0] - 121 / 91) < 1e-10 && Math.abs(total[1] - 242 / 91) < 1e-10, 'weighted daily totals and derived total');
+  check(card.shadowRoot.textContent.includes('kWh/day'), 'daily unit rendered');
+  check(card.shadowRoot.querySelector('.yoy'), 'change indicators remain visible in daily mode');
+
+  const startSelect = card.shadowRoot.querySelector('select');
+  startSelect.value = 'start';
+  startSelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && card._startData, 'start mode loads');
+  rows = card._buildRows();
+  check(rows[0].values[0] === 100 && rows[1].values[0] === 130, 'month boundary uses prior hourly state');
+  check(rows[2].values[0] === 150 && rows[2].timestamps[0] === ms('2024-02-20T09:00:00Z'), 'stale earlier state even when monthly last state is null');
+  check(rows[0].values[1] === 200, 'derived start reading');
+  check(card.shadowRoot.querySelector('tfoot').textContent.includes('Latest reading'), 'start mode shows latest reading instead of totals');
+  check(!card.shadowRoot.querySelector('.yoy'), 'start mode hides all comparison indicators');
+  check(card.shadowRoot.querySelector('.reading-time'), 'reading timestamp visible');
+  check([...card.shadowRoot.querySelectorAll('tbody tr')][0].textContent.includes('Jan 1'), 'start rows show first of month');
+  const januaryCell = card.shadowRoot.querySelectorAll('tbody tr')[0].querySelectorAll('td')[1];
+  const marchCell = card.shadowRoot.querySelectorAll('tbody tr')[2].querySelectorAll('td')[1];
+  check(!januaryCell.querySelector('.reading-time'), 'exact midnight month-start reading has no timestamp');
+  check(marchCell.querySelector('.reading-time'), 'earlier reading displays timestamp');
+  const staleMidnight = ms('2024-01-30T23:00:00Z');
+  check(card._readingTime(staleMidnight, card._monthStart(2024, 1).getTime()).includes('reading-time'), 'stale midnight reading displays date');
+  check(card._lastReadingRow(2026).values[0] === 150 && card._lastReadingRow(2026).values[1] === 300, 'past year last reading and derived value');
+
+  let copied = '';
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async text => { copied = text; },
+  } });
+  card.shadowRoot.getElementById('btn-copy').click();
+  await Promise.resolve();
+  check(copied.includes('2024-02-20T09:00:00.000Z') && copied.includes('\nLatest reading\t150.00') && !copied.includes('\nTotal\t'), 'start TSV includes latest reading and timestamps without totals');
+  let downloaded;
+  const originalCreateURL = URL.createObjectURL;
+  const originalAnchorClick = HTMLAnchorElement.prototype.click;
+  URL.createObjectURL = blob => { downloaded = blob; return 'blob:test'; };
+  HTMLAnchorElement.prototype.click = function () {};
+  card.shadowRoot.getElementById('btn-download').click();
+  const csv = await downloaded.text();
+  URL.createObjectURL = originalCreateURL;
+  HTMLAnchorElement.prototype.click = originalAnchorClick;
+  check(csv.includes('2024-02-20T09:00:00.000Z') && csv.includes('"Latest reading","150.00"') && !csv.includes('"Total"'), 'start CSV includes latest reading and timestamps without totals');
+
+  const previousYear = card.shadowRoot.getElementById('year-select');
+  previousYear.value = '2023';
+  previousYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && card._year === 2023 && card.shadowRoot.querySelector('select').value === 'start', 'year navigation preserves selected mode');
+  check(card._lastReadingRow(2026).values[0] === 100, 'past-year latest reading uses that year');
+  const nextYear = card.shadowRoot.getElementById('year-select');
+  nextYear.value = '2024';
+  nextYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && card._year === 2024, 'year navigation restores next year');
+  const allStart = card.shadowRoot.getElementById('year-select');
+  allStart.value = 'all';
+  allStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && card._mode === 'start' && card._buildRows()[12].label.includes('2024'), 'all mode supports dated month-start readings');
+  check(card._lastReadingRow(card._dateParts(new Date()).year).values[0] === 300, 'all mode latest reading is live');
+  card.hass = { ...hass, states: { 'sensor.test': { state: '310', last_reported: new Date().toISOString() } } };
+  check(card.shadowRoot.querySelector('tfoot').textContent.includes('310.00'), 'all-mode latest reading updates live');
+  card.hass = hass;
+  card.shadowRoot.getElementById('btn-copy').click();
+  await Promise.resolve();
+  check(copied.includes('Jan 1, 2024') || copied.includes('Jan 1 2024'), 'all-mode export includes the year');
+  const resetYear = card.shadowRoot.getElementById('year-select');
+  resetYear.value = '2024';
+  resetYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+
+  const backToChange = card.shadowRoot.querySelector('select');
+  backToChange.value = 'change';
+  backToChange.dispatchEvent(new Event('change'));
+  card.style.width = '700px';
+  let scroll = card.shadowRoot.querySelector('.table-scroll');
+  check(scroll.clientWidth === 700 && scroll.querySelector('table').getBoundingClientRect().width >= 700, 'table fills wide card');
+  card.style.width = '160px';
+  scroll = card.shadowRoot.querySelector('.table-scroll');
+  check(scroll.scrollWidth > scroll.clientWidth, 'narrow card scrolls instead of clipping the table');
+  check(card.shadowRoot.querySelector('tfoot'), 'monthly-change total remains visible');
+
+  const originalCall = hass.callWS;
+  hass.callWS = async request => {
+    if (request.types.includes('state')) throw new Error('test recorder error');
+    return originalCall(request);
+  };
+  card._startData = null;
+  const errorSelect = card.shadowRoot.querySelector('select');
+  errorSelect.value = 'start';
+  errorSelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(card.shadowRoot.textContent.includes('test recorder error'), 'query failures are visible');
+  hass.callWS = originalCall;
+  const recoverySelect = card.shadowRoot.querySelector('select');
+  recoverySelect.value = 'change';
+  recoverySelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!card._error && card.shadowRoot.querySelector('table'), 'can return to monthly mode after an error');
+
+  const nowYear = card._dateParts(new Date()).year;
+  card.setConfig({ year: nowYear, entities: [
+    { entity: 'sensor.test', id: 'a', name: 'Meter', mom: 'percent' },
+    { type: 'derived', formula: 'a * 2', name: 'Double' },
+  ] });
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const liveSelect = card.shadowRoot.querySelector('select');
+  liveSelect.value = 'start';
+  liveSelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && card._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(card._lastReadingRow(nowYear).values[0] === 300, 'current year uses live state');
+  check(card.shadowRoot.querySelector('tfoot').textContent.includes('300.0'), 'live state appears in latest row');
+  const liveScroll = card.shadowRoot.querySelector('.table-scroll');
+  liveScroll.scrollLeft = 30;
+  card.shadowRoot.getElementById('btn-export').click();
+  const newerHass = { ...hass, states: { 'sensor.test': { state: '305', last_reported: new Date().toISOString() } } };
+  card.hass = newerHass;
+  check(card.shadowRoot.querySelector('tfoot').textContent.includes('305.0'), 'live reading updates on state change');
+  check(card.shadowRoot.querySelector('.table-scroll') === liveScroll && liveScroll.scrollLeft === 30
+    && card.shadowRoot.getElementById('export-menu').classList.contains('open'), 'live update preserves scrolling and open menu');
+  card.shadowRoot.getElementById('btn-copy').click();
+  await Promise.resolve();
+  check(copied.includes('\nLatest reading\t305.0'), 'export uses updated live reading');
+  card.hass = { ...newerHass, states: { 'sensor.test': { state: 'unavailable', last_updated: new Date().toISOString() } } };
+  check(card.shadowRoot.querySelector('tfoot').textContent.includes('—'), 'unavailable live state is not replaced with old statistics');
+  card._hass.config.time_zone = 'UTC';
+  const now = new Date();
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  check(!card._readingTime(midnight, 0, true), 'live reading at today’s midnight has no timestamp');
+  check(card._readingTime(midnight - 86400000, 0, true).includes('reading-time'), 'live reading at earlier midnight displays date');
+
+  card._hass.config.time_zone = 'Asia/Kathmandu';
+  check(card._monthStart(2024, 2).toISOString() === '2024-02-29T18:15:00.000Z', 'fractional-offset time zone');
+  card._hass.config.time_zone = 'Europe/Berlin';
+  card._year = 2025;
+  const emptyYear = await card._fetchStartData(['sensor.test']);
+  check(!emptyYear.last['sensor.test'], 'past year never uses a reading from an earlier year');
+  card._year = new Date().getFullYear() + 2;
+  const future = await card._fetchStartData(['sensor.test']);
+  check(Object.values(future[card._year]).every(row => !row['sensor.test']), 'future boundaries remain empty');
+  check(calls.filter(call => call.period === 'hour').every(call => ms(call.end_time) - ms(call.start_time) <= 33 * 86400000), 'hourly queries remain bounded');
+
+  const explicit = document.createElement('statistics-table-card');
+  document.body.appendChild(explicit);
+  const beforeExplicit = calls.length;
+  explicit.setConfig({ start_year: 2024, year: 2024, entities: ['sensor.test'] });
+  explicit.hass = hass;
+  for (let i = 0; i < 50 && explicit._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const explicitOptions = [...explicit.shadowRoot.querySelector('#year-select').options].map(option => option.value);
+  check(explicitOptions[0] === '2024' && !explicitOptions.includes('2023'), 'configured start_year limits the selector');
+  check(!calls.slice(beforeExplicit).some(call => call.period === 'year'), 'configured start_year avoids historical discovery query');
+  const explicitHass = { ...hass, callWS: async request => {
+    if (request.period === 'month' && ms(request.end_time) > ms('2025-01-01T00:00:00Z')) throw new Error('range failed');
+    return hass.callWS(request);
+  } };
+  explicit.hass = explicitHass;
+  const explicitAll = explicit.shadowRoot.getElementById('year-select');
+  explicitAll.value = 'all';
+  explicitAll.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && explicit._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(explicit.shadowRoot.textContent.includes('range failed'), 'range errors are displayed');
+  const recoverYear = explicit.shadowRoot.getElementById('year-select');
+  recoverYear.value = '2024';
+  recoverYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && explicit._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!explicit._error && explicit._year === 2024, 'year selector remains usable after range error');
+  let invalidStart = false;
+  try { explicit.setConfig({ start_year: '2024oops', entities: ['sensor.test'] }); } catch (_) { invalidStart = true; }
+  check(invalidStart, 'invalid start_year is rejected');
+
+  const empty = document.createElement('statistics-table-card');
+  document.body.appendChild(empty);
+  empty.setConfig({ entities: ['sensor.test'] });
+  empty.hass = { ...hass, callWS: async () => ({}) };
+  for (let i = 0; i < 50 && empty._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!empty._error && empty._startYear === empty._dateParts(new Date()).year, 'no statistics defaults to current year');
+  check(empty.shadowRoot.querySelector('#year-select').value === String(empty._startYear), 'without year setting current year is selected');
+
+  const configuredDaily = document.createElement('statistics-table-card');
+  document.body.appendChild(configuredDaily);
+  configuredDaily.setConfig({ start_year: 2024, year: 2024, display_mode: 'daily', entities: ['sensor.test'] });
+  configuredDaily.hass = hass;
+  for (let i = 0; i < 50 && configuredDaily._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!configuredDaily._error && configuredDaily.shadowRoot.getElementById('display-mode').value === 'daily'
+    && configuredDaily._buildRows()[1].values[0] === 1,
+    'configured daily mode is selected and calculated on initial load');
+  const configuredSelect = configuredDaily.shadowRoot.getElementById('display-mode');
+  configuredSelect.value = 'start';
+  configuredSelect.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && configuredDaily._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!configuredDaily._error && configuredDaily._buildRows()[0].values[0] === 100,
+    'the selector remains usable after configuring the initial mode');
+  configuredDaily.setConfig({ start_year: 2024, year: 2024, entities: ['sensor.test'] });
+  for (let i = 0; i < 50 && configuredDaily._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!configuredDaily._error && configuredDaily._mode === 'start',
+    'configuration without display_mode preserves the existing selector on reconfiguration');
+  configuredDaily.setConfig({ start_year: 2024, year: 2024, display_mode: 'change', entities: ['sensor.test'] });
+  for (let i = 0; i < 50 && configuredDaily._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!configuredDaily._error && configuredDaily.shadowRoot.getElementById('display-mode').value === 'change'
+    && configuredDaily._buildRows()[0].values[0] === 30,
+    'reconfiguration applies an explicitly configured monthly-change mode');
+  const configuredStart = document.createElement('statistics-table-card');
+  document.body.appendChild(configuredStart);
+  configuredStart.setConfig({ start_year: 2024, year: 2024, display_mode: 'start', entities: ['sensor.test'] });
+  configuredStart.hass = hass;
+  for (let i = 0; i < 50 && configuredStart._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!configuredStart._error && configuredStart.shadowRoot.getElementById('display-mode').value === 'start'
+    && configuredStart._buildRows()[0].values[0] === 100
+    && configuredStart._lastReadingRow(2026).values[0] === 150,
+    'configured start mode loads month-start and latest readings on initial load');
+  for (const invalidMode of ['monthly', 'Daily', '', null]) {
+    let rejected = false;
+    try { document.createElement('statistics-table-card').setConfig({ display_mode: invalidMode, entities: ['sensor.test'] }); }
+    catch (error) { rejected = error.message.includes('display_mode must be one of change, start, daily'); }
+    check(rejected, 'invalid display_mode is rejected with allowed values');
+  }
+
+  const manualMonths = [
+    ...monthly,
+    point('2023-10-31T23:00:00Z', '2023-11-30T23:00:00Z', 80, 1),
+  ];
+  const manualHours = [
+    ...hourly,
+    point('2023-11-30T22:00:00Z', '2023-11-30T23:00:00Z', 80),
+  ];
+  const manualHass = { ...hass, callWS: async request => {
+    const source = request.period === 'hour' ? manualHours : request.period === 'year' ? yearly : manualMonths;
+    return { 'sensor.test': source.filter(p => p.start >= ms(request.start_time) && p.start < ms(request.end_time)) };
+  } };
+  const overrides = [
+    { timestamp: '2024-01-01', value: 120 },
+    { timestamp: '2024-02-01', value: 140 },
+  ];
+  const manual = document.createElement('statistics-table-card');
+  document.body.appendChild(manual);
+  manual.setConfig({ start_year: 2023, year: 2024, entities: [
+    { entity: 'sensor.test', id: 'a', mom: 'raw', yoy: 'raw', manual_readings: overrides },
+    { type: 'derived', formula: 'a * 2', name: 'Double' },
+  ] });
+  manual.hass = manualHass;
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  let manualRows = manual._buildRows();
+  check(!manual._error && manualRows[0].values[0] === 20 && manualRows[1].values[0] === 10, 'manual endpoints recalculate adjacent monthly changes');
+  check(manualRows[2].values[0] === 62 && manualRows[0].values[1] === 40, 'unaffected changes and derived values are preserved');
+  check(manualRows[0].previousMonth[0] === 40, 'manual January boundary updates previous December comparison');
+  check(manual._buildTotals(manualRows, manual._config.entities, 'values')[0] === 92, 'totals use overridden changes');
+  const manualStart = manual.shadowRoot.getElementById('display-mode');
+  manualStart.value = 'start';
+  manualStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  manualRows = manual._buildRows();
+  check(manualRows[0].values[0] === 120 && manualRows[1].values[0] === 140, 'manual readings override recorder boundary states');
+  check(manual.shadowRoot.querySelector('tbody sup[title="Manual reading"]'), 'manual readings are marked in the table');
+  check(!manual.shadowRoot.querySelector('tbody tr:first-child td:nth-child(2) .reading-time'), 'manual month-start timestamp is not redundantly shown');
+  const manualPreviousYear = manual.shadowRoot.getElementById('year-select');
+  manualPreviousYear.value = '2023';
+  manualPreviousYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manual._lastReadingRow(2026).values[0] === 100, 'next January manual value does not override historical latest row');
+  const previousYearChange = manual.shadowRoot.getElementById('display-mode');
+  previousYearChange.value = 'change';
+  previousYearChange.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manual._buildRows()[11].values[0] === 40, 'next-year manual reading recalculates selected December');
+  const backToStart = manual.shadowRoot.getElementById('display-mode');
+  backToStart.value = 'start';
+  backToStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const manualNextYear = manual.shadowRoot.getElementById('year-select');
+  manualNextYear.value = '2024';
+  manualNextYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manual._startData.firstYear === 2024, 'start view fetches only selected years');
+  const manualDaily = manual.shadowRoot.getElementById('display-mode');
+  manualDaily.value = 'daily';
+  manualDaily.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manual._startData.firstYear === 2023, 'switching modes fetches previous-year manual comparison data');
+  manualRows = manual._buildRows();
+  check(Math.abs(manualRows[0].values[0] - 20 / 31) < 1e-10
+    && Math.abs(manualRows[1].values[0] - 10 / 29) < 1e-10, 'daily averages use overridden changes and calendar days');
+  check(Math.abs(manualRows[0].previousMonth[0] - 40 / 31) < 1e-10, 'previous-year override is retained after switching modes');
+  const manualAll = manual.shadowRoot.getElementById('year-select');
+  manualAll.value = 'all';
+  manualAll.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  manualRows = manual._buildRows();
+  check(Math.abs(manualRows[11].values[0] - 40 / 31) < 1e-10
+    && Math.abs(manualRows[12].values[0] - 20 / 31) < 1e-10, 'all-years view handles overridden cross-year boundary');
+
+  const reset = document.createElement('statistics-table-card');
+  document.body.appendChild(reset);
+  reset.setConfig({ start_year: 2024, year: 2024, entities: [{
+    entity: 'sensor.test',
+    manual_readings: [{ timestamp: '2024-01-01', value: 160 }, { timestamp: '2024-02-01', value: 140 }],
+  }] });
+  reset.hass = manualHass;
+  for (let i = 0; i < 50 && reset._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(reset._buildRows()[0].values[0] === null, 'decrease across a manual boundary is unavailable');
+
+  const manualOnly = document.createElement('statistics-table-card');
+  document.body.appendChild(manualOnly);
+  manualOnly.setConfig({ entities: [{ entity: 'sensor.missing', manual_readings: [
+    { timestamp: '2020-01-01', value: 0 },
+    { timestamp: '2020-02-01', value: 5 },
+  ] }] });
+  manualOnly.hass = { ...hass, callWS: async () => ({}) };
+  for (let i = 0; i < 50 && manualOnly._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manualOnly._startYear === 2020, 'manual readings participate in automatic first-year discovery');
+  const manualOnlyYear = manualOnly.shadowRoot.getElementById('year-select');
+  manualOnlyYear.value = '2020';
+  manualOnlyYear.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && manualOnly._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(manualOnly._buildRows()[0].values[0] === 5 && manualOnly._buildRows()[1].values[0] === null,
+    'zero manual value works and missing next boundary is unavailable');
+
+  const localNow = manual._dateParts(new Date());
+  const currentDate = `${localNow.year}-${String(localNow.month).padStart(2, '0')}-01`;
+  const currentManual = document.createElement('statistics-table-card');
+  document.body.appendChild(currentManual);
+  currentManual.setConfig({ start_year: localNow.year, year: localNow.year, entities: [{
+    entity: 'sensor.test', manual_readings: [{ timestamp: currentDate, value: 200 }],
+  }] });
+  currentManual.hass = manualHass;
+  for (let i = 0; i < 50 && currentManual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(currentManual._buildRows()[localNow.month - 1].values[0] === null, 'overridden current month is unavailable until next boundary');
+  const currentManualStart = currentManual.shadowRoot.getElementById('display-mode');
+  currentManualStart.value = 'start';
+  currentManualStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && currentManual._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(currentManual._lastReadingRow(localNow.year).values[0] === 300, 'manual readings do not override the live latest row');
+
+  const selectiveMonths = {
+    'sensor.a': [
+      point('2023-11-01T00:00:00Z', '2023-12-01T00:00:00Z', 80, 8),
+      point('2023-12-01T00:00:00Z', '2024-01-01T00:00:00Z', 100, 10),
+      point('2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 130, 30),
+      point('2024-02-01T00:00:00Z', '2024-03-01T00:00:00Z', 150, 29),
+      point('2024-03-01T00:00:00Z', '2024-04-01T00:00:00Z', 212, 62),
+      point('2024-12-01T00:00:00Z', '2025-01-01T00:00:00Z', 124, 10),
+    ],
+    'sensor.b': [
+      point('2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 17, 17),
+      point('2024-02-01T00:00:00Z', '2024-03-01T00:00:00Z', 35, 18),
+    ],
+  };
+  const selectiveHours = {
+    'sensor.a': [
+      point('2023-11-30T23:00:00Z', '2023-12-01T00:00:00Z', 80),
+      point('2023-12-31T23:00:00Z', '2024-01-01T00:00:00Z', 100),
+      point('2024-02-29T23:00:00Z', '2024-03-01T00:00:00Z', 150),
+      point('2024-12-31T23:00:00Z', '2025-01-01T00:00:00Z', 124),
+    ],
+  };
+  const selectiveCalls = [];
+  const selectiveHass = { ...hass, config: { time_zone: 'UTC' }, callWS: async request => {
+    selectiveCalls.push(request);
+    const data = request.period === 'hour' ? selectiveHours : request.period === 'month' ? selectiveMonths : {};
+    return Object.fromEntries(request.statistic_ids.map(id => [id, (data[id] || [])
+      .filter(p => p.start >= ms(request.start_time) && p.start < ms(request.end_time))]));
+  } };
+  const completeReadings = Array.from({ length: 13 }, (_, index) => ({
+    timestamp: index === 12 ? '2025-01-01' : `2024-${String(index + 1).padStart(2, '0')}-01`,
+    value: 100 + index,
+  }));
+  const covered = document.createElement('statistics-table-card');
+  document.body.appendChild(covered);
+  covered.setConfig({ start_year: 2024, year: 2024, entities: [
+    { entity: 'sensor.a', manual_readings: completeReadings },
+  ] });
+  covered.hass = selectiveHass;
+  for (let i = 0; i < 50 && covered._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!covered._error && selectiveCalls.length === 0 && covered._buildRows()[0].values[0] === 1,
+    'fully manual changes require no recorder requests');
+  const coveredStart = covered.shadowRoot.getElementById('display-mode');
+  coveredStart.value = 'start';
+  coveredStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && covered._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!covered._error && covered._buildRows()[0].values[0] === 100
+    && covered._lastReadingRow(2026).values[0] === 124, 'fully manual historical starts still load the recorded latest reading');
+  check(selectiveCalls.length === 2 && selectiveCalls.every(call => call.types[0] === 'state')
+    && selectiveCalls.some(call => call.period === 'month'
+      && ms(call.start_time) === ms('2024-01-01T00:00:00Z')
+      && ms(call.end_time) === ms('2025-01-01T00:00:00Z') - 1)
+    && selectiveCalls.some(call => call.period === 'hour'
+      && ms(call.start_time) >= ms('2024-11-30T23:00:00Z')),
+    'fully manual start view fetches only the historical latest reading');
+
+  selectiveCalls.length = 0;
+  const mixed = document.createElement('statistics-table-card');
+  document.body.appendChild(mixed);
+  mixed.setConfig({ start_year: 2024, year: 2024, entities: [
+    { entity: 'sensor.a', manual_readings: overrides },
+    { entity: 'sensor.b' },
+  ] });
+  mixed.hass = selectiveHass;
+  for (let i = 0; i < 50 && mixed._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const mixedRows = mixed._buildRows();
+  check(!mixed._error && mixedRows[0].values[0] === 20 && mixedRows[1].values[0] === 10
+    && mixedRows[2].values[0] === 62 && mixedRows[0].values[1] === 17,
+    'mixed manual and recorder values retain endpoint and reset-aware changes');
+  const changeCalls = selectiveCalls.filter(call => call.period === 'month' && call.types[0] === 'change');
+  const january = ms('2024-01-01T00:00:00Z'), march = ms('2024-03-01T00:00:00Z');
+  check(changeCalls.some(call => call.statistic_ids.includes('sensor.b') && ms(call.start_time) === january)
+    && !changeCalls.some(call => call.statistic_ids.includes('sensor.a') && ms(call.start_time) < march)
+    && changeCalls.some(call => call.statistic_ids.includes('sensor.a') && ms(call.start_time) === march)
+    && changeCalls.some(call => ms(call.end_time) === march - 1),
+    'monthly requests exclude covered sensors and months but include uncovered sources');
+  check(selectiveCalls.filter(call => call.types[0] === 'state')
+    .every(call => call.statistic_ids.length === 1 && call.statistic_ids[0] === 'sensor.a')
+    && selectiveCalls.some(call => call.period === 'hour'),
+    'boundary candidate and hourly requests contain only the sensor with a missing manual endpoint');
+  const mixedStart = mixed.shadowRoot.getElementById('display-mode');
+  mixedStart.value = 'start';
+  mixedStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && mixed._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!mixed._error && mixed._startData.completeStarts && mixed._lastReadingRow(2026).values[0] === 124,
+    'switching from selective change data loads missing start-mode and latest readings');
+
+  selectiveCalls.length = 0;
+  const duplicate = document.createElement('statistics-table-card');
+  document.body.appendChild(duplicate);
+  duplicate.setConfig({ start_year: 2024, year: 2024, entities: [
+    { entity: 'sensor.a', id: 'manual', manual_readings: overrides },
+    { entity: 'sensor.a', id: 'recorded' },
+  ] });
+  duplicate.hass = selectiveHass;
+  for (let i = 0; i < 50 && duplicate._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!duplicate._error && duplicate._buildRows()[0].values[0] === 20
+    && duplicate._buildRows()[0].values[1] === 30
+    && selectiveCalls.some(call => call.types[0] === 'change' && ms(call.start_time) === january
+      && call.statistic_ids.includes('sensor.a')),
+    'duplicate sensor columns retain recorder data when only one column has an override');
+  const duplicateStart = duplicate.shadowRoot.getElementById('display-mode');
+  duplicateStart.value = 'start';
+  duplicateStart.dispatchEvent(new Event('change'));
+  for (let i = 0; i < 50 && duplicate._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!duplicate._error && duplicate._buildRows()[0].values[0] === 120
+    && duplicate._buildRows()[0].values[1] === 100,
+    'duplicate sensor columns fetch a boundary when either column needs it');
+
+  selectiveCalls.length = 0;
+  const comparison = document.createElement('statistics-table-card');
+  document.body.appendChild(comparison);
+  comparison.setConfig({ start_year: 2023, year: 2024, entities: [
+    { entity: 'sensor.a', mom: 'raw', yoy: 'raw', manual_readings: overrides },
+  ] });
+  comparison.hass = selectiveHass;
+  for (let i = 0; i < 50 && comparison._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!comparison._error && comparison._buildRows()[0].previousMonth[0] === 40
+    && !selectiveCalls.some(call => call.period === 'month' && call.types[0] === 'change'
+      && ms(call.start_time) <= ms('2023-12-01T00:00:00Z') && ms(call.end_time) >= ms('2023-12-01T00:00:00Z')),
+    'previous December comparison uses the manual boundary without fetching its monthly change');
+
+  selectiveCalls.length = 0;
+  const discovery = document.createElement('statistics-table-card');
+  document.body.appendChild(discovery);
+  discovery.setConfig({ year: 2024, entities: [{ entity: 'sensor.a', manual_readings: completeReadings }] });
+  discovery.hass = { ...selectiveHass, callWS: async request => {
+    if (request.period === 'year') {
+      selectiveCalls.push(request);
+      return { 'sensor.a': [point('2023-01-01T00:00:00Z', '2024-01-01T00:00:00Z', 90)] };
+    }
+    return selectiveHass.callWS(request);
+  } };
+  for (let i = 0; i < 50 && discovery._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!discovery._error && discovery._startYear === 2023
+    && selectiveCalls.filter(call => call.period === 'year').length === 1
+    && ms(selectiveCalls.find(call => call.period === 'year').end_time) < january,
+    'automatic year discovery checks only years earlier than the earliest manual reading');
+
+  selectiveCalls.length = 0;
+  const placeholder = document.createElement('statistics-table-card');
+  document.body.appendChild(placeholder);
+  placeholder.setConfig({ start_year: 2024, year: 2024, entities: [
+    { entity: 'none', manual_readings: completeReadings },
+  ] });
+  placeholder.hass = selectiveHass;
+  for (let i = 0; i < 50 && placeholder._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(!placeholder._error && selectiveCalls.length === 0 && placeholder._buildRows()[0].values[0] === 1,
+    'manual-only none placeholder is not sent to recorder');
+
+  const selectiveError = document.createElement('statistics-table-card');
+  document.body.appendChild(selectiveError);
+  selectiveError.setConfig({ start_year: 2024, year: 2024, entities: [
+    { entity: 'sensor.a', manual_readings: overrides },
+  ] });
+  selectiveError.hass = { ...selectiveHass, callWS: async request => {
+    if (request.types[0] === 'state') throw new Error('selective boundary failed');
+    return selectiveHass.callWS(request);
+  } };
+  for (let i = 0; i < 50 && selectiveError._loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  check(selectiveError.shadowRoot.textContent.includes('selective boundary failed'),
+    'selective boundary request errors remain visible');
+
+  const partialDaily = document.createElement('statistics-table-card');
+  partialDaily.setConfig({ start_year: 2023, year: 2024, entities: [
+    { entity: 'sensor.test', id: 'source', yoy: 'raw' },
+    { type: 'derived', formula: 'source * 2', id: 'double' },
+  ] });
+  partialDaily._hass = { ...hass, config: { time_zone: 'Europe/Berlin' } };
+  partialDaily._mode = 'daily';
+  partialDaily._data = { 'sensor.test': [
+    point('2023-11-30T23:00:00Z', '2023-12-31T23:00:00Z', 31, 31),
+    point('2024-10-31T23:00:00Z', '2024-11-30T23:00:00Z', 60, 60),
+    point('2024-11-30T23:00:00Z', '2024-12-31T23:00:00Z', 90, 30),
+  ] };
+  const realDateParts = partialDaily._dateParts.bind(partialDaily);
+  let simulatedNow = ms('2024-12-02T23:30:00Z');
+  partialDaily._dateParts = date => Math.abs(date.getTime() - Date.now()) < 60000
+    ? realDateParts(new Date(simulatedNow)) : realDateParts(date);
+  let partialRows = partialDaily._buildRows();
+  check(partialRows[11].values[0] === 10 && partialRows[11].values[1] === 20
+    && partialRows[10].values[0] === 2 && partialRows[11].prev[0] === 1,
+    'current month counts local calendar dates including today while completed and comparison months stay unchanged');
+  let partialTotals = partialDaily._buildTotals(partialRows, partialDaily._config.entities, 'values');
+  check(Math.abs(partialTotals[0] - 90 / 33) < 1e-10
+    && Math.abs(partialTotals[1] - 180 / 33) < 1e-10
+    && partialDaily._buildTotals(partialRows, partialDaily._config.entities, 'prev')[0] === 1,
+    'daily totals weight the partial month by the same day count without changing previous-year totals');
+  partialDaily._year = 'all';
+  partialRows = partialDaily._buildRows();
+  check(Math.abs(partialDaily._buildTotals(partialRows, partialDaily._config.entities, 'values')[0] - 121 / 64) < 1e-10,
+    'all-years daily total combines full historical months with the partial current month');
+  simulatedNow = ms('2024-11-30T23:15:00Z');
+  partialRows = partialDaily._buildRows();
+  check(partialRows[23].values[0] === 30
+    && Math.abs(partialDaily._buildTotals(partialRows, partialDaily._config.entities, 'values')[0] - 121 / 62) < 1e-10,
+    'first calendar day uses a divisor of one in the Home Assistant time zone');
+  simulatedNow = ms('2024-12-27T23:15:00Z');
+  partialRows = partialDaily._buildRows();
+  check(Math.abs(partialRows[23].values[0] - 30 / 28) < 1e-10,
+    'the 28th divides the current monthly change by 28 calendar days');
+  partialDaily._mode = 'change';
+  check(partialDaily._buildRows()[23].values[0] === 30, 'monthly change mode does not divide current-month statistics');
+
+  for (const readings of [
+    [{ timestamp: '2024-01-02', value: 1 }],
+    [{ timestamp: '2024-13-01', value: 1 }],
+    [{ timestamp: '2024-01-01', value: '1' }],
+    [{ timestamp: '2024-01-01', value: 1 }, { timestamp: '2024-01-01', value: 2 }],
+  ]) {
+    let rejected = false;
+    try { document.createElement('statistics-table-card').setConfig({ entities: [{ entity: 'sensor.test', manual_readings: readings }] }); }
+    catch (_) { rejected = true; }
+    check(rejected, 'invalid or duplicate manual readings are rejected');
+  }
+
+  document.getElementById('result').textContent = `PASS ${results.length}\n${results.join('\n')}`;
+})().catch(error => {
+  document.getElementById('result').textContent = `FAIL ${error.stack || error}`;
+});
+</script>
+</body></html>

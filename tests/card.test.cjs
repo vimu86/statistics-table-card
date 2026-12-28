@@ -14,9 +14,11 @@ const sandbox = {
 vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname, '../statistics-table-card.js'), 'utf8'), sandbox);
 function card(config, locale = {language: 'en', number_format: 'comma_decimal'}) {
   const c = Object.create(Card.prototype);
+  c._mode = 'change';
   c.setConfig(config);
   c._year = 2026;
-  c._hass = {locale};
+  c._startYear = 2025;
+  c._hass = {locale, config: {time_zone: 'UTC'}};
   const elements = new Map();
   c.shadowRoot = {
     innerHTML: '',

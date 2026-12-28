@@ -30,7 +30,7 @@
   const card=document.createElement('statistics-table-card');
   const entities=Array.from({length:10},(_,i)=>({entity:`sensor.column_${i}`, name:['Consumption','Grid','Grid cost','Solar','EV','House','Savings','Battery charge','Battery discharge','Net cost'][i],unit:[2,6,9].includes(i)?'€':'kWh',decimals:1,yoy:'percent'}));
   card.setConfig({title:'Monthly Energy',year,entities});
-  card.hass={locale:{language:'en',number_format:'comma_decimal'},callWS:async()=>Object.fromEntries(entities.map((entity,i)=>[entity.entity,[year-1,year].flatMap(y=>Array.from({length:12},(_,m)=>({start:new Date(y,m,15).getTime(),change:m===3?null:1000+(i*137)+(m*53)+(y===year?70:0)})))]))};
+  card.hass={config:{time_zone:'UTC'},locale:{language:'en',number_format:'comma_decimal'},callWS:async()=>Object.fromEntries(entities.map((entity,i)=>[entity.entity,[year-1,year].flatMap(y=>Array.from({length:12},(_,m)=>({start:new Date(y,m,15).getTime(),change:m===3?null:1000+(i*137)+(m*53)+(y===year?70:0)})))]))};
   document.querySelector('#card').append(card);
   document.querySelector('#theme').addEventListener('change',event=>document.documentElement.classList.toggle('dark',event.target.value==='dark'));
   document.querySelector('#width').addEventListener('change',event=>document.querySelector('#card').style.maxWidth=event.target.value);
